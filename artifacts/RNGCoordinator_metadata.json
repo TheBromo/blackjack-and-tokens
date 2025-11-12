@@ -373,7 +373,7 @@
 	},
 	"settings": {
 		"compilationTarget": {
-			"Blackjack/BlackjackTable.sol": "RNGCoordinator"
+			"Blackjack/RNGCoordinator.sol": "RNGCoordinator"
 		},
 		"evmVersion": "prague",
 		"libraries": {},
@@ -387,7 +387,7 @@
 		"remappings": []
 	},
 	"sources": {
-		"Blackjack/BlackjackTable.sol": {
+		"Blackjack/RNGCoordinator.sol": {
 			"keccak256": "0x769551a9af7ab3b8bf0d20f00b9cc426d2b0a24b1fb4e23257f81fc4075cf860",
 			"license": "MIT",
 			"urls": [

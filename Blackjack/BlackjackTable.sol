@@ -1,204 +1,273 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
+import "./RNGCoordinator.sol";
+import "./BankTreasury.sol";
+
 /**
- * @title BankTreasury (ETH)
- * @notice Holds house bankroll, authorizes Blackjack tables, sets risk limits,
- *         supplies/recalls ETH float, and receives table fees.
- * @dev
- *  - Bankroll is native ETH stored here.
- *  - "Float" is ETH sent out to tables to fund payouts during rounds.
- *  - "Exposure" is reported by tables to cap risk (does not move ETH).
- *  - Tables must be pre-authorized by the owner.
- *  - Tables can return unused float by sending ETH to `returnFloat()`.
- *
- * Integrate in your Table:
- *  - On bet acceptance:    bank.lockExposure(delta);
- *  - On settle/close:      bank.releaseExposure(delta);
- *  - When low on balance:  bank.requestFloat(amount);  (pulls ETH from treasury)
- *  - Send fees to treasury immediately:  (payable) bank.depositFee{value: fee}();
+ * @title BlackjackTable
+ * @notice Fully on-chain blackjack table using commit–reveal RNG and a bank treasury.
+ * @dev Simplified single-dealer table: one active round, one hand per player (no splits).
  */
+contract BlackjackTable {
+    // -------------------------------------------------------------------------
+    // CONFIGURATION
+    // -------------------------------------------------------------------------
+    BankTreasury public immutable bank;
+    RNGCoordinator public immutable rng;
+    address public immutable dealer; // House
 
-contract BankTreasury {
-    // -------------------- Ownable (minimal) --------------------
-    address public owner;
-    event OwnershipTransferred(address indexed prev, address indexed next);
-    modifier onlyOwner() {
-        require(msg.sender == owner, "NOT_OWNER");
+    uint256 public constant MAX_PLAYERS = 5;
+    uint256 public minBet = 0.01 ether;
+    uint256 public maxBet = 1 ether;
+
+    uint64 public constant COMMIT_DURATION = 120; // 2 min
+    uint64 public constant REVEAL_DURATION = 120; // 2 min
+
+    // -------------------------------------------------------------------------
+    // STATE
+    // -------------------------------------------------------------------------
+    enum Stage { Idle, Betting, Reveal, Dealing, Acting, Settling }
+
+    struct Player {
+        address addr;
+        uint64 bet;
+        uint8[] cards;
+        bool stood;
+        bool busted;
+        bool blackjack;
+        bool settled;
+    }
+
+    struct Round {
+        uint64 id;
+        Stage stage;
+        mapping(address => Player) players;
+        address[] playerList;
+        uint256 rngRoundId;
+        uint8[] dealerCards;
+        uint256 randCounter;
+        uint64 betDeadline;
+        uint64 revealDeadline;
+    }
+
+    Round public current;
+    bool internal locked; // reentrancy guard
+
+    // -------------------------------------------------------------------------
+    // EVENTS
+    // -------------------------------------------------------------------------
+    event RoundStarted(uint64 indexed id, uint256 rngRoundId);
+    event PlayerJoined(address indexed player, uint256 bet);
+    event DealerRevealed(uint64 indexed id, bytes32 entropyRoot);
+    event CardDealt(address indexed player, uint8 card);
+    event DealerCard(uint8 card, bool hidden);
+    event PlayerStood(address indexed player);
+    event RoundSettled(uint64 indexed id);
+
+    modifier onlyDealer() {
+        require(msg.sender == dealer, "NOT_DEALER");
         _;
     }
-    constructor() { owner = msg.sender; emit OwnershipTransferred(address(0), msg.sender); }
-    function transferOwnership(address next) external onlyOwner {
-        require(next != address(0), "ZERO_ADDR");
-        emit OwnershipTransferred(owner, next);
-        owner = next;
-    }
-
-    // -------------------- Reentrancy Guard ---------------------
-    uint256 private _guard;
     modifier nonReentrant() {
-        require(_guard == 0, "REENTRANT");
-        _guard = 1; _;
-        _guard = 0;
-    }
-
-    // -------------------- Types & Storage ----------------------
-    struct TableConfig {
-        bool    allowed;            // authorized table
-        uint256 maxExposure;        // hard cap of outstanding liability reported by table
-        uint256 floatLimit;         // max ETH float this table may hold concurrently
-    }
-
-    // per-table live accounting
-    struct TableState {
-        uint256 exposure;           // current reported exposure
-        uint256 floatOut;           // ETH float currently held by table
-        uint256 feesPaid;           // lifetime fees received from this table (for analytics)
-    }
-
-    mapping(address => TableConfig) public tableConfig;
-    mapping(address => TableState) public tableState;
-
-    // Totals
-    uint256 public totalExposure;   // sum of table exposures
-    uint256 public totalFloatOut;   // sum of ETH floated out
-
-    // Events
-    event TableAuthorized(address indexed table, uint256 maxExposure, uint256 floatLimit);
-    event TableUpdated(address indexed table, uint256 maxExposure, uint256 floatLimit, bool allowed);
-    event ExposureLocked(address indexed table, uint256 delta, uint256 newExposure, uint256 totalExposure);
-    event ExposureReleased(address indexed table, uint256 delta, uint256 newExposure, uint256 totalExposure);
-    event FloatRequested(address indexed table, uint256 amount, uint256 tableFloatOut, uint256 totalFloatOut);
-    event FloatReturned(address indexed table, uint256 amount, uint256 tableFloatOut, uint256 totalFloatOut);
-    event FeeReceived(address indexed table, uint256 amount, uint256 cumulativeFromTable);
-    event OwnerDeposit(address indexed from, uint256 amount);
-    event OwnerWithdraw(address indexed to, uint256 amount);
-
-    // -------------------- Modifiers ----------------------------
-    modifier onlyTable() {
-        require(tableConfig[msg.sender].allowed, "TABLE_NOT_AUTH");
+        require(!locked, "REENTRANT");
+        locked = true;
         _;
+        locked = false;
     }
 
-    // -------------------- Bankroll view ------------------------
-    /// @notice Total bankroll = ETH held by treasury + ETH floated out to tables.
-    function totalBankroll() public view returns (uint256) {
-        return address(this).balance + totalFloatOut;
+    constructor(address _bank, address _rng) {
+        dealer = msg.sender;
+        bank = BankTreasury(_bank);
+        rng = RNGCoordinator(_rng);
     }
 
-    /// @notice ETH currently available to send out as float.
-    function availableForFloat() public view returns (uint256) {
-        return address(this).balance;
+    // -------------------------------------------------------------------------
+    // ROUND LIFECYCLE
+    // -------------------------------------------------------------------------
+
+    function startRound(bytes32 dealerCommit) external onlyDealer {
+        require(current.stage == Stage.Idle, "ROUND_ACTIVE");
+
+        uint256 newRngId = rng.startRound(COMMIT_DURATION, REVEAL_DURATION);
+        rng.dealerCommit(newRngId, dealerCommit);
+
+        current.id++;
+        current.stage = Stage.Betting;
+        current.betDeadline = uint64(block.timestamp + COMMIT_DURATION);
+        current.revealDeadline = uint64(block.timestamp + COMMIT_DURATION + REVEAL_DURATION);
+        current.rngRoundId = newRngId;
+
+        emit RoundStarted(current.id, newRngId);
     }
 
-    // -------------------- Admin: table control -----------------
-    function authorizeTable(address table, uint256 maxExposure, uint256 floatLimit) external onlyOwner {
-        require(table != address(0), "ZERO_ADDR");
-        require(!tableConfig[table].allowed, "ALREADY_AUTH");
-        tableConfig[table] = TableConfig({allowed: true, maxExposure: maxExposure, floatLimit: floatLimit});
-        emit TableAuthorized(table, maxExposure, floatLimit);
+    function joinRound(bytes32 playerCommit) external payable nonReentrant {
+        require(current.stage == Stage.Betting, "NOT_BETTING");
+        require(block.timestamp <= current.betDeadline, "BET_CLOSED");
+        require(msg.value >= minBet && msg.value <= maxBet, "BET_RANGE");
+        require(current.playerList.length < MAX_PLAYERS, "TABLE_FULL");
+        require(current.players[msg.sender].addr == address(0), "ALREADY_JOINED");
+
+        // store player
+        Player storage P = current.players[msg.sender];
+        P.addr = msg.sender;
+        P.bet = uint64(msg.value);
+
+        current.playerList.push(msg.sender);
+
+        // lock exposure in bank
+        bank.lockExposure(msg.value * 2); // potential max payout 2x
+
+        // commit player randomness
+        rng.playerCommit(current.rngRoundId, playerCommit);
+
+        emit PlayerJoined(msg.sender, msg.value);
     }
 
-    function updateTable(address table, uint256 maxExposure, uint256 floatLimit, bool allowed) external onlyOwner {
-        require(table != address(0), "ZERO_ADDR");
-        TableConfig storage cfg = tableConfig[table];
-        require(cfg.allowed || allowed, "NOT_AUTHED");
-        cfg.maxExposure = maxExposure;
-        cfg.floatLimit = floatLimit;
-        cfg.allowed = allowed;
-        emit TableUpdated(table, maxExposure, floatLimit, allowed);
+    function revealDealer(bytes32 dealerSecret) external onlyDealer {
+        require(current.stage == Stage.Betting || current.stage == Stage.Reveal, "BAD_STAGE");
+        require(block.timestamp >= current.betDeadline, "TOO_EARLY");
+        require(block.timestamp <= current.revealDeadline, "TOO_LATE");
+
+        rng.dealerReveal(current.rngRoundId, dealerSecret);
+        bytes32 root = rng.getEntropyRoot(current.rngRoundId);
+        current.stage = Stage.Dealing;
+
+        emit DealerRevealed(current.id, root);
     }
 
-    // -------------------- Admin: bankroll ops ------------------
-    /// @notice Fund the treasury with ETH (owner).
-    function depositBankroll() external payable onlyOwner {
-        require(msg.value > 0, "NO_VALUE");
-        emit OwnerDeposit(msg.sender, msg.value);
+    // -------------------------------------------------------------------------
+    // DEALING AND PLAY
+    // -------------------------------------------------------------------------
+
+    function dealInitial() external nonReentrant {
+        require(current.stage == Stage.Dealing, "NOT_DEALING");
+
+        uint256 rid = current.rngRoundId;
+        bytes32 root = rng.getEntropyRoot(rid);
+        uint256 ctr = 0;
+
+        // Each player gets 2, dealer gets 2
+        for (uint i = 0; i < current.playerList.length; i++) {
+            Player storage P = current.players[current.playerList[i]];
+            for (uint j = 0; j < 2; j++) {
+                uint8 card = _drawCard(root, ctr++);
+                P.cards.push(card);
+                emit CardDealt(P.addr, card);
+            }
+        }
+
+        // Dealer cards
+        for (uint j = 0; j < 2; j++) {
+            uint8 card = _drawCard(root, ctr++);
+            current.dealerCards.push(card);
+            emit DealerCard(card, j == 1); // 2nd card hidden
+        }
+
+        current.randCounter = ctr;
+        current.stage = Stage.Acting;
     }
 
-    /// @notice Withdraw ETH that is *not* out as float.
-    function withdrawBankroll(address payable to, uint256 amount) external onlyOwner nonReentrant {
-        require(to != address(0), "ZERO_ADDR");
-        require(amount > 0, "ZERO_AMT");
-        require(amount <= address(this).balance, "INSUFFICIENT_AVAILABLE"); // cannot withdraw floated ETH
-        (bool ok, ) = to.call{value: amount}("");
-        require(ok, "WITHDRAW_FAIL");
-        emit OwnerWithdraw(to, amount);
+    function hit() external nonReentrant {
+        require(current.stage == Stage.Acting, "NOT_ACTING");
+        Player storage P = current.players[msg.sender];
+        require(P.addr != address(0), "NO_PLAYER");
+        require(!P.stood && !P.busted, "DONE");
+
+        uint8 card = _drawCard(rng.getEntropyRoot(current.rngRoundId), current.randCounter++);
+        P.cards.push(card);
+        emit CardDealt(msg.sender, card);
+
+        (uint8 val, ) = _handValue(P.cards);
+        if (val > 21) {
+            P.busted = true;
+        }
     }
 
-    // -------------------- Table: exposure accounting -----------
-    /// @notice Table reports an increase of outstanding liability.
-    function lockExposure(uint256 delta) external onlyTable {
-        if (delta == 0) return;
-        TableConfig storage cfg = tableConfig[msg.sender];
-        TableState storage st = tableState[msg.sender];
+    function stand() external {
+        require(current.stage == Stage.Acting, "NOT_ACTING");
+        Player storage P = current.players[msg.sender];
+        require(P.addr != address(0), "NO_PLAYER");
+        require(!P.stood && !P.busted, "DONE");
 
-        uint256 newExp = st.exposure + delta;
-        require(newExp <= cfg.maxExposure, "EXPOSURE_TABLE_LIMIT");
-        st.exposure = newExp;
-        totalExposure += delta;
-
-        emit ExposureLocked(msg.sender, delta, newExp, totalExposure);
+        P.stood = true;
+        emit PlayerStood(msg.sender);
     }
 
-    /// @notice Table reports a decrease in liability (after settlement/closure).
-    function releaseExposure(uint256 delta) external onlyTable {
-        if (delta == 0) return;
-        TableState storage st = tableState[msg.sender];
-        require(delta <= st.exposure, "EXPOSURE_UNDERFLOW");
+    function settle() external nonReentrant onlyDealer {
+        require(current.stage == Stage.Acting, "NOT_ACTING");
+        current.stage = Stage.Settling;
 
-        st.exposure -= delta;
-        totalExposure -= delta;
+        // Dealer draws until 17+
+        (uint8 dval, bool soft) = _handValue(current.dealerCards);
+        bytes32 root = rng.getEntropyRoot(current.rngRoundId);
+        while (dval < 17 || (dval == 17 && soft)) {
+            uint8 c = _drawCard(root, current.randCounter++);
+            current.dealerCards.push(c);
+            emit DealerCard(c, false);
+            (dval, soft) = _handValue(current.dealerCards);
+        }
 
-        emit ExposureReleased(msg.sender, delta, st.exposure, totalExposure);
+        // Payout
+        for (uint i = 0; i < current.playerList.length; i++) {
+            Player storage P = current.players[current.playerList[i]];
+            if (P.settled) continue;
+
+            (uint8 pval, ) = _handValue(P.cards);
+            uint payout;
+
+            if (P.busted) {
+                payout = 0;
+            } else if (dval > 21 || pval > dval) {
+                payout = P.bet * 2; // win
+            } else if (pval == dval) {
+                payout = P.bet; // push
+            } else {
+                payout = 0; // loss
+            }
+
+            if (payout > 0) {
+                (bool ok, ) = payable(P.addr).call{value: payout}("");
+                require(ok, "PAY_FAIL");
+            }
+
+            // release exposure
+            bank.releaseExposure(P.bet * 2);
+            P.settled = true;
+        }
+
+        current.stage = Stage.Idle;
+        emit RoundSettled(current.id);
     }
 
-    // -------------------- Table: float management --------------
-    /// @notice Table pulls ETH float (working capital) from the treasury.
-    function requestFloat(uint256 amount) external onlyTable nonReentrant {
-        require(amount > 0, "ZERO_AMT");
-        TableConfig storage cfg = tableConfig[msg.sender];
-        TableState storage st = tableState[msg.sender];
+    // -------------------------------------------------------------------------
+    // INTERNAL HELPERS
+    // -------------------------------------------------------------------------
 
-        require(st.floatOut + amount <= cfg.floatLimit, "FLOAT_TABLE_LIMIT");
-        require(amount <= address(this).balance, "INSUFFICIENT_TREASURY");
-
-        st.floatOut += amount;
-        totalFloatOut += amount;
-
-        (bool ok, ) = payable(msg.sender).call{value: amount}("");
-        require(ok, "FLOAT_SEND_FAIL");
-
-        emit FloatRequested(msg.sender, amount, st.floatOut, totalFloatOut);
+    function _drawCard(bytes32 root, uint256 ctr) internal pure returns (uint8) {
+        return uint8(rngWord(root, ctr) % 52);
     }
 
-    /// @notice Table returns ETH float. Must send ETH along with the call.
-    function returnFloat() external payable onlyTable nonReentrant {
-        uint256 amount = msg.value;
-        require(amount > 0, "ZERO_AMT");
-
-        TableState storage st = tableState[msg.sender];
-        require(amount <= st.floatOut, "RETURN_GT_FLOAT");
-
-        st.floatOut -= amount;
-        totalFloatOut -= amount;
-
-        emit FloatReturned(msg.sender, amount, st.floatOut, totalFloatOut);
+    function rngWord(bytes32 root, uint256 ctr) internal pure returns (uint256) {
+        return uint256(keccak256(abi.encodePacked(root, ctr)));
     }
 
-    // -------------------- Fees -------------------------------
-    /// @notice Tables send fee ETH here as they collect it. (Transparent sink.)
-    function depositFee() external payable onlyTable {
-        require(msg.value > 0, "NO_VALUE");
-        TableState storage st = tableState[msg.sender];
-        st.feesPaid += msg.value;
-        emit FeeReceived(msg.sender, msg.value, st.feesPaid);
+    function _handValue(uint8[] memory cards) internal pure returns (uint8 val, bool soft) {
+        uint8 aces;
+        for (uint i = 0; i < cards.length; i++) {
+            uint8 rank = cards[i] % 13;
+            uint8 v = rank >= 9 ? 10 : (rank + 1);
+            if (rank == 0) aces++;
+            val += v;
+        }
+        soft = false;
+        while (aces > 0 && val + 10 <= 21) {
+            val += 10;
+            soft = true;
+            aces--;
+        }
     }
 
-    // -------------------- Fallbacks ----------------------------
-    receive() external payable {
-        // Anyone can top up treasury if desired; owner-only path is depositBankroll().
-        // Distinguish fee deposits by calling depositFee().
-    }
-    fallback() external payable {}
+    // fallback just in case ETH sent
+    receive() external payable {}
 }

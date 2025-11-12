@@ -590,7 +590,7 @@
 	},
 	"settings": {
 		"compilationTarget": {
-			"Blackjack/BlackjackTable.sol": "BankTreasury"
+			"Blackjack/BankTreasury.sol": "BankTreasury"
 		},
 		"evmVersion": "prague",
 		"libraries": {},
@@ -604,7 +604,7 @@
 		"remappings": []
 	},
 	"sources": {
-		"Blackjack/BlackjackTable.sol": {
+		"Blackjack/BankTreasury.sol": {
 			"keccak256": "0x17a6a77590fff67c01c1db04dedd37d74265fc8cff9db8645db06bcfc4bba4f6",
 			"license": "MIT",
 			"urls": [
