@@ -1,0 +1,400 @@
+{
+	"compiler": {
+		"version": "0.8.30+commit.73712a01"
+	},
+	"language": "Solidity",
+	"output": {
+		"abi": [
+			{
+				"inputs": [
+					{
+						"internalType": "address",
+						"name": "_dealer",
+						"type": "address"
+					}
+				],
+				"stateMutability": "nonpayable",
+				"type": "constructor"
+			},
+			{
+				"inputs": [],
+				"name": "AlreadyCommitted",
+				"type": "error"
+			},
+			{
+				"inputs": [],
+				"name": "AlreadyRevealed",
+				"type": "error"
+			},
+			{
+				"inputs": [],
+				"name": "CommitTooLate",
+				"type": "error"
+			},
+			{
+				"inputs": [],
+				"name": "EntropyNotReady",
+				"type": "error"
+			},
+			{
+				"inputs": [],
+				"name": "NotCommitted",
+				"type": "error"
+			},
+			{
+				"inputs": [],
+				"name": "NotDealer",
+				"type": "error"
+			},
+			{
+				"inputs": [],
+				"name": "RevealTooEarly",
+				"type": "error"
+			},
+			{
+				"inputs": [],
+				"name": "RevealTooLate",
+				"type": "error"
+			},
+			{
+				"anonymous": false,
+				"inputs": [
+					{
+						"indexed": true,
+						"internalType": "uint256",
+						"name": "roundId",
+						"type": "uint256"
+					},
+					{
+						"indexed": false,
+						"internalType": "bytes32",
+						"name": "dealerCommit",
+						"type": "bytes32"
+					}
+				],
+				"name": "DealerCommitted",
+				"type": "event"
+			},
+			{
+				"anonymous": false,
+				"inputs": [
+					{
+						"indexed": true,
+						"internalType": "uint256",
+						"name": "roundId",
+						"type": "uint256"
+					},
+					{
+						"indexed": false,
+						"internalType": "bytes32",
+						"name": "dealerSecret",
+						"type": "bytes32"
+					}
+				],
+				"name": "DealerRevealed",
+				"type": "event"
+			},
+			{
+				"anonymous": false,
+				"inputs": [
+					{
+						"indexed": true,
+						"internalType": "uint256",
+						"name": "roundId",
+						"type": "uint256"
+					},
+					{
+						"indexed": false,
+						"internalType": "bytes32",
+						"name": "entropyRoot",
+						"type": "bytes32"
+					}
+				],
+				"name": "EntropyReady",
+				"type": "event"
+			},
+			{
+				"anonymous": false,
+				"inputs": [
+					{
+						"indexed": true,
+						"internalType": "uint256",
+						"name": "roundId",
+						"type": "uint256"
+					},
+					{
+						"indexed": true,
+						"internalType": "address",
+						"name": "player",
+						"type": "address"
+					},
+					{
+						"indexed": false,
+						"internalType": "bytes32",
+						"name": "playerCommit",
+						"type": "bytes32"
+					}
+				],
+				"name": "PlayerCommitted",
+				"type": "event"
+			},
+			{
+				"anonymous": false,
+				"inputs": [
+					{
+						"indexed": true,
+						"internalType": "uint256",
+						"name": "roundId",
+						"type": "uint256"
+					},
+					{
+						"indexed": true,
+						"internalType": "address",
+						"name": "player",
+						"type": "address"
+					},
+					{
+						"indexed": false,
+						"internalType": "bytes32",
+						"name": "playerSecret",
+						"type": "bytes32"
+					}
+				],
+				"name": "PlayerRevealed",
+				"type": "event"
+			},
+			{
+				"inputs": [],
+				"name": "currentRoundId",
+				"outputs": [
+					{
+						"internalType": "uint256",
+						"name": "",
+						"type": "uint256"
+					}
+				],
+				"stateMutability": "view",
+				"type": "function"
+			},
+			{
+				"inputs": [],
+				"name": "dealer",
+				"outputs": [
+					{
+						"internalType": "address",
+						"name": "",
+						"type": "address"
+					}
+				],
+				"stateMutability": "view",
+				"type": "function"
+			},
+			{
+				"inputs": [
+					{
+						"internalType": "uint256",
+						"name": "roundId",
+						"type": "uint256"
+					},
+					{
+						"internalType": "bytes32",
+						"name": "dealerCommitHash",
+						"type": "bytes32"
+					}
+				],
+				"name": "dealerCommit",
+				"outputs": [],
+				"stateMutability": "nonpayable",
+				"type": "function"
+			},
+			{
+				"inputs": [
+					{
+						"internalType": "uint256",
+						"name": "roundId",
+						"type": "uint256"
+					},
+					{
+						"internalType": "bytes32",
+						"name": "dealerSecret",
+						"type": "bytes32"
+					}
+				],
+				"name": "dealerReveal",
+				"outputs": [],
+				"stateMutability": "nonpayable",
+				"type": "function"
+			},
+			{
+				"inputs": [
+					{
+						"internalType": "uint256",
+						"name": "roundId",
+						"type": "uint256"
+					}
+				],
+				"name": "getEntropyRoot",
+				"outputs": [
+					{
+						"internalType": "bytes32",
+						"name": "",
+						"type": "bytes32"
+					}
+				],
+				"stateMutability": "view",
+				"type": "function"
+			},
+			{
+				"inputs": [
+					{
+						"internalType": "uint256",
+						"name": "roundId",
+						"type": "uint256"
+					},
+					{
+						"internalType": "bytes32",
+						"name": "playerCommitHash",
+						"type": "bytes32"
+					}
+				],
+				"name": "playerCommit",
+				"outputs": [],
+				"stateMutability": "nonpayable",
+				"type": "function"
+			},
+			{
+				"inputs": [
+					{
+						"internalType": "uint256",
+						"name": "roundId",
+						"type": "uint256"
+					},
+					{
+						"internalType": "bytes32",
+						"name": "playerSecret",
+						"type": "bytes32"
+					}
+				],
+				"name": "playerReveal",
+				"outputs": [],
+				"stateMutability": "nonpayable",
+				"type": "function"
+			},
+			{
+				"inputs": [
+					{
+						"internalType": "uint256",
+						"name": "roundId",
+						"type": "uint256"
+					},
+					{
+						"internalType": "uint256",
+						"name": "counter",
+						"type": "uint256"
+					},
+					{
+						"internalType": "uint256",
+						"name": "range",
+						"type": "uint256"
+					}
+				],
+				"name": "randomWithin",
+				"outputs": [
+					{
+						"internalType": "uint256",
+						"name": "",
+						"type": "uint256"
+					}
+				],
+				"stateMutability": "view",
+				"type": "function"
+			},
+			{
+				"inputs": [
+					{
+						"internalType": "uint256",
+						"name": "roundId",
+						"type": "uint256"
+					},
+					{
+						"internalType": "uint256",
+						"name": "counter",
+						"type": "uint256"
+					}
+				],
+				"name": "randomWord",
+				"outputs": [
+					{
+						"internalType": "uint256",
+						"name": "",
+						"type": "uint256"
+					}
+				],
+				"stateMutability": "view",
+				"type": "function"
+			},
+			{
+				"inputs": [
+					{
+						"internalType": "uint64",
+						"name": "commitDuration",
+						"type": "uint64"
+					},
+					{
+						"internalType": "uint64",
+						"name": "revealDuration",
+						"type": "uint64"
+					}
+				],
+				"name": "startRound",
+				"outputs": [
+					{
+						"internalType": "uint256",
+						"name": "roundId",
+						"type": "uint256"
+					}
+				],
+				"stateMutability": "nonpayable",
+				"type": "function"
+			}
+		],
+		"devdoc": {
+			"kind": "dev",
+			"methods": {},
+			"title": "RNGCoordinator",
+			"version": 1
+		},
+		"userdoc": {
+			"kind": "user",
+			"methods": {},
+			"notice": "On-chain commit–reveal randomness generator for game rounds.         Each round gets one entropy root, from which multiple random values can be derived.",
+			"version": 1
+		}
+	},
+	"settings": {
+		"compilationTarget": {
+			"Blackjack/BlackjackTable.sol": "RNGCoordinator"
+		},
+		"evmVersion": "prague",
+		"libraries": {},
+		"metadata": {
+			"bytecodeHash": "ipfs"
+		},
+		"optimizer": {
+			"enabled": false,
+			"runs": 200
+		},
+		"remappings": []
+	},
+	"sources": {
+		"Blackjack/BlackjackTable.sol": {
+			"keccak256": "0x769551a9af7ab3b8bf0d20f00b9cc426d2b0a24b1fb4e23257f81fc4075cf860",
+			"license": "MIT",
+			"urls": [
+				"bzz-raw://fdaed4a0f9217a1ca2c6aadbef31f0a5b1ba84e1b53bbd46bca097e6e9e65075",
+				"dweb:/ipfs/QmZCcQDfYLqMhUZ5UoQL8rDSywYmSNUwpT8VvFzE5LY9J2"
+			]
+		}
+	},
+	"version": 1
+}
